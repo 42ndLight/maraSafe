@@ -1,7 +1,9 @@
+import logging
 import re
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
+import africastalking
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
@@ -14,6 +16,8 @@ from .models import (
     SmsAlertLog,
     Vehicle,
 )
+
+logger = logging.getLogger(__name__)
 
 NAIROBI_TZ = ZoneInfo("Africa/Nairobi")
 DEDUP_WINDOW_MINUTES = 3
@@ -79,32 +83,88 @@ def get_primary_responder() -> tuple[str, str]:
 
 
 def format_ops_sms(incident: Incident) -> str:
+    """Format <=160-char single-segment SMS for central Nairobi Operations Desk."""
     eat_time = timezone.localtime(incident.created_at or timezone.now(), NAIROBI_TZ).strftime("%H:%M")
     park = incident.park_location
     if park:
-        loc = f"{park.short_code} ({park.latitude},{park.longitude})"
+        loc = f"{park.short_code} ({float(park.latitude):.4f},{float(park.longitude):.4f})"
     else:
-        loc = incident.location_summary[:55]
+        loc = incident.location_summary[:40]
     type_short = {
         Incident.IncidentType.VEHICLE_BREAKDOWN: "Breakdown",
         Incident.IncidentType.MEDICAL_SECURITY: "Med/Sec",
         Incident.IncidentType.GATE_ROUTE_DELAY: "GateDelay",
     }.get(incident.incident_type, incident.incident_type)
 
-    return (
-        f"MARASAFE [{incident.severity}] {incident.ticket_code} | "
-        f"{type_short} | {incident.unit_label} ({incident.caller_phone}) | "
+    msg = (
+        f"{incident.ticket_code} [{incident.severity}] {type_short} | "
+        f"{incident.unit_label} {incident.caller_phone} | "
         f"{loc} @ {eat_time} EAT"
     )
+    return msg[:160]
 
 
 def format_guide_dispatch_sms(incident: Incident) -> str:
+    """Format <=160-char single-segment SMS for guide when ticket is DISPATCHED."""
     eta_part = f" ETA {incident.eta_minutes}m." if incident.eta_minutes else ""
-    note_part = f" Note: {incident.dispatch_notes.strip()[:60]}" if incident.dispatch_notes.strip() else ""
-    return (
-        f"MaraSafe {incident.ticket_code}: Help DISPATCHED.{eta_part}{note_part} "
-        f"Stay near {incident.unit_label}."
-    )
+    prefix = f"MaraSafe {incident.ticket_code} DISPATCHED.{eta_part}"
+    note = (incident.dispatch_notes or "").strip()
+    if note:
+        available = max(0, 160 - len(prefix) - len(" Note: "))
+        if available >= 8:
+            prefix = f"{prefix} Note: {note[:available]}"
+    return prefix[:160]
+
+
+def send_sms_via_africastalking(recipient_phone: str, message_body: str) -> tuple[str, str, str]:
+    """
+    Send SMS via Africa's Talking SDK.
+    Returns (status, at_message_id, error_message).
+    """
+    username = (getattr(settings, "AT_USERNAME", "") or "").strip()
+    api_key = (getattr(settings, "AT_API_KEY", "") or "").strip()
+    sender_id = (getattr(settings, "AT_SENDER_ID", "") or "").strip()
+
+    if not username or not api_key or api_key == "your_africastalking_api_key":
+        return (
+            SmsAlertLog.Status.FAILED,
+            "",
+            "Missing AT_USERNAME or AT_API_KEY configuration.",
+        )
+
+    try:
+        africastalking.initialize(username, api_key)
+        sms_client = africastalking.SMS
+        kwargs = {
+            "message": message_body[:160],
+            "recipients": [recipient_phone],
+        }
+        if sender_id:
+            kwargs["sender_id"] = sender_id
+
+        response = sms_client.send(**kwargs)
+        msg_data = response.get("SMSMessageData", {}) if isinstance(response, dict) else {}
+        recipients = msg_data.get("Recipients", [])
+        if not recipients:
+            detail = msg_data.get("Message") or str(response)
+            return SmsAlertLog.Status.FAILED, "", detail
+
+        first = recipients[0]
+        status_code = int(first.get("statusCode", 0) or 0)
+        at_msg_id = first.get("messageId", "") or ""
+        at_status = first.get("status", "")
+
+        if status_code in (100, 101, 102) or str(at_status).lower() in ("success", "sent", "queued"):
+            return SmsAlertLog.Status.SENT, at_msg_id, ""
+
+        return (
+            SmsAlertLog.Status.FAILED,
+            at_msg_id,
+            f"AT status {status_code}: {at_status}",
+        )
+    except Exception as exc:
+        logger.exception("Africa's Talking SMS dispatch failed for %s", recipient_phone)
+        return SmsAlertLog.Status.FAILED, "", str(exc)
 
 
 def log_or_dispatch_sms(
@@ -115,17 +175,19 @@ def log_or_dispatch_sms(
     recipient_phone: str,
     message_body: str,
 ) -> SmsAlertLog:
-    """
-    Phase 2 records SMS dispatches in SmsAlertLog in SIMULATED mode.
-    Phase 3 wires live Africa's Talking SDK sending into this gateway.
-    """
+    sms_status, at_message_id, error_message = send_sms_via_africastalking(
+        recipient_phone=recipient_phone,
+        message_body=message_body,
+    )
     return SmsAlertLog.objects.create(
         incident=incident,
         recipient_type=recipient_type,
         recipient_name=recipient_name,
         recipient_phone=recipient_phone,
-        message_body=message_body,
-        status=SmsAlertLog.Status.SIMULATED,
+        message_body=message_body[:160],
+        status=sms_status,
+        at_message_id=at_message_id,
+        error_message=error_message,
     )
 
 

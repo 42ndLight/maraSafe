@@ -1,8 +1,13 @@
+import json
+
 from django.conf import settings
 from django.db import connection
 from django.db.models import Q
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
 from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -13,6 +18,7 @@ from .models import (
     Incident,
     ParkLocation,
     ResponderContact,
+    SmsAlertLog,
     Vehicle,
 )
 from .serializers import (
@@ -25,6 +31,20 @@ from .serializers import (
     VehicleSerializer,
 )
 from .services import create_or_deduplicate_incident, transition_incident_status
+from .ussd import process_ussd_session
+
+
+def _extract_payload(request) -> dict:
+    if request.POST:
+        return request.POST.dict()
+    if request.body:
+        try:
+            parsed = json.loads(request.body.decode("utf-8"))
+            if isinstance(parsed, dict):
+                return parsed
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            pass
+    return {}
 
 
 @api_view(["GET"])
@@ -49,6 +69,95 @@ def health_check(request):
         },
         status=status.HTTP_200_OK if db_ok else status.HTTP_503_SERVICE_UNAVAILABLE,
     )
+
+
+@csrf_exempt
+@require_POST
+def ussd_webhook(request):
+    """
+    Africa's Talking USSD Webhook (`application/x-www-form-urlencoded` or JSON).
+    Returns plain text prefixed strictly with `CON ` or `END `.
+    """
+    payload = _extract_payload(request)
+    session_id = str(payload.get("sessionId", "") or "")
+    service_code = str(payload.get("serviceCode", settings.AT_USSD_CODE) or "")
+    phone_number = str(payload.get("phoneNumber", "") or "")
+    text = str(payload.get("text", "") or "")
+
+    result = process_ussd_session(
+        session_id=session_id,
+        service_code=service_code,
+        phone_number=phone_number,
+        text=text,
+        source_channel=Incident.SourceChannel.USSD,
+    )
+    return HttpResponse(result["raw"], content_type="text/plain; charset=utf-8", status=200)
+
+
+@csrf_exempt
+@require_POST
+def sms_delivery_webhook(request):
+    """
+    Africa's Talking SMS Delivery Report Webhook (`id`, `status`, `phoneNumber`, `failureReason`).
+    Updates matching SmsAlertLog status cleanly and returns HTTP 200 OK.
+    """
+    payload = _extract_payload(request)
+    at_message_id = str(payload.get("id", "") or "").strip()
+    delivery_status = str(payload.get("status", "") or "").strip()
+    failure_reason = str(payload.get("failureReason", "") or "").strip()
+
+    updated = False
+    if at_message_id:
+        log = SmsAlertLog.objects.filter(at_message_id=at_message_id).first()
+        if log:
+            norm_status = delivery_status.lower()
+            if norm_status in ("success", "delivered"):
+                log.status = SmsAlertLog.Status.DELIVERED
+                log.error_message = ""
+            elif norm_status in ("sent", "buffered", "submitted"):
+                log.status = SmsAlertLog.Status.SENT
+            elif norm_status in ("failed", "rejected"):
+                log.status = SmsAlertLog.Status.FAILED
+                if failure_reason:
+                    log.error_message = failure_reason
+            log.save(update_fields=["status", "error_message", "updated_at"])
+            updated = True
+
+    return JsonResponse({"received": True, "updated": updated}, status=200)
+
+
+class UssdSimulateView(APIView):
+    """REST JSON interface to the USSD state machine for UI previews & integration tests."""
+
+    def post(self, request):
+        session_id = str(request.data.get("sessionId", "SIM_SESSION") or "SIM_SESSION")
+        service_code = str(request.data.get("serviceCode", settings.AT_USSD_CODE) or settings.AT_USSD_CODE)
+        phone_number = str(request.data.get("phoneNumber", "") or "")
+        text = str(request.data.get("text", "") or "")
+
+        result = process_ussd_session(
+            session_id=session_id,
+            service_code=service_code,
+            phone_number=phone_number,
+            text=text,
+            source_channel=Incident.SourceChannel.SIMULATOR,
+        )
+
+        incident_payload = None
+        if result["incident"] is not None:
+            incident_payload = IncidentSerializer(result["incident"]).data
+            incident_payload["deduplicated"] = result["deduplicated"]
+
+        return Response(
+            {
+                "action": result["action"],
+                "message": result["message"],
+                "raw": result["raw"],
+                "deduplicated": result["deduplicated"],
+                "incident": incident_payload,
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class IncidentListCreateView(APIView):

@@ -64,22 +64,31 @@ CON Select severity:
 1. Critical (Immediate)
 2. High (Urgent)
 3. Medium (Standard)
+00. Back
 ```
 
 - **Step 3 (`text == "1*2"`):**
 ```text
-CON Select park & sector:
-1. Amboseli NP (Kimana Gate)
-2. Tsavo East NP (Voi Gate)
-3. Lake Nakuru NP (Lanet Gate)
-4. Nairobi NP (Main Gate)
+CON Select park & gate:
+1. Amboseli NP (Kimana)
+2. Tsavo East NP (Voi)
+3. Lake Nakuru NP (Lanet)
+4. Nairobi NP (Main)
+00. Back
 ```
 
-- **Final Submission (`text == "1*2*1"`):**
+- **Step 4 (`text == "1*2*1"`):**
+```text
+CON Enter vehicle plate (e.g. KDG 412A) or 0 if unknown:
+00. Back
+```
+
+- **Final Submission (`text == "1*2*1*KDG 412A"`):**
 ```text
 END Ticket MSD-105 logged.
 Type: Vehicle Breakdown (HIGH)
-Loc: Amboseli NP - Kimana Gate
+Unit: KDG 412A
+Loc: Amboseli NP (Kimana)
 Nairobi Ops alerted.
 ```
 
