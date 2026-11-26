@@ -126,40 +126,6 @@ def sms_delivery_webhook(request):
     return JsonResponse({"received": True, "updated": updated}, status=200)
 
 
-class UssdSimulateView(APIView):
-    """REST JSON interface to the USSD state machine for UI previews & integration tests."""
-
-    def post(self, request):
-        session_id = str(request.data.get("sessionId", "SIM_SESSION") or "SIM_SESSION")
-        service_code = str(request.data.get("serviceCode", settings.AT_USSD_CODE) or settings.AT_USSD_CODE)
-        phone_number = str(request.data.get("phoneNumber", "") or "")
-        text = str(request.data.get("text", "") or "")
-
-        result = process_ussd_session(
-            session_id=session_id,
-            service_code=service_code,
-            phone_number=phone_number,
-            text=text,
-            source_channel=Incident.SourceChannel.SIMULATOR,
-        )
-
-        incident_payload = None
-        if result["incident"] is not None:
-            incident_payload = IncidentSerializer(result["incident"]).data
-            incident_payload["deduplicated"] = result["deduplicated"]
-
-        return Response(
-            {
-                "action": result["action"],
-                "message": result["message"],
-                "raw": result["raw"],
-                "deduplicated": result["deduplicated"],
-                "incident": incident_payload,
-            },
-            status=status.HTTP_200_OK,
-        )
-
-
 class IncidentListCreateView(APIView):
     def get(self, request):
         queryset = (

@@ -24,6 +24,7 @@ CSRF_TRUSTED_ORIGINS = [
     "http://127.0.0.1:3000",
     "https://*.ngrok-free.app",
     "https://*.ngrok.io",
+    "https://lucien-fledgy-nonoptimistically.ngrok-free.dev",
 ]
 
 INSTALLED_APPS = [
