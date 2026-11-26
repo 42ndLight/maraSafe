@@ -223,18 +223,21 @@ Creates an incident directly via JSON (used by the Dashboard "Simulate USSD Inci
 ---
 
 ### `PATCH /api/incidents/<id>/status/`
-Transitions incident status and optionally attaches operator triage notes.
+Transitions incident status, attaches operator triage notes & ETA, and optionally notifies the reporting guide via SMS (`notify_guide` defaults to `true`).
 
 **Request `application/json`:**
 ```json
 {
   "status": "DISPATCHED",
-  "dispatch_notes": "Ranger response team alerted from Voi Gate; ETA 18 mins."
+  "dispatch_notes": "Ranger response team alerted from Voi Gate.",
+  "eta_minutes": 15,
+  "notify_guide": true
 }
 ```
 
-**Response `200 OK`:** Updated serialized `Incident`.
-**Response `400 Bad Request`:** Returned on invalid state transition (e.g., `RESOLVED` -> `OPEN`) or missing/invalid `status`.
+**Valid `eta_minutes` presets:** `15`, `30`, `45` (optional on `DISPATCHED`).
+**Response `200 OK`:** Updated serialized `Incident` (including any newly logged Guide SMS in `sms_logs`).
+**Response `400 Bad Request`:** Returned on invalid state transition (e.g., `RESOLVED` -> `OPEN`) or invalid `status`/`eta_minutes`.
 
 ---
 

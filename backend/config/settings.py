@@ -111,7 +111,8 @@ REST_FRAMEWORK = {
 # Africa's Talking & MaraSafe settings
 AT_USERNAME = os.getenv("AT_USERNAME", "sandbox")
 AT_API_KEY = os.getenv("AT_API_KEY", "")
-AT_USSD_CODE = os.getenv("AT_USSD_CODE", "*384*4582#")
+AT_USSD_CODE = os.getenv("AT_USSD_CODE", "*384*52284#")
 AT_SENDER_ID = os.getenv("AT_SENDER_ID", "")
 NAIROBI_OPS_PHONE = os.getenv("NAIROBI_OPS_PHONE", "+254700112233")
+DEMO_GUIDE_PHONE = os.getenv("DEMO_GUIDE_PHONE", "+254712345678")
 AT_SIMULATION_MODE = os.getenv("AT_SIMULATION_MODE", "True").lower() in ("1", "true", "yes")

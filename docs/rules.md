@@ -22,46 +22,38 @@ Severity is **selected directly by the guide** during USSD Step 2 (not inferred 
 
 ---
 
-## 3. USSD 3-Step Navigation & Session Rules
-Africa's Talking passes cumulative `*`-delimited user inputs in `text` (e.g. `""` -> `"1"` -> `"1*2"` -> `"1*2*1"`).
+## 3. USSD Navigation & Session Rules
+Africa's Talking passes cumulative `*`-delimited user inputs in `text` (e.g. `""` -> `"1"` -> `"1*2"` -> `"1*2*1"` -> `"1*2*1*KDG 412A"`).
 
 1. **Step 1 (`len(parts) == 0`):** Prompt for Incident Type (`1`, `2`, `3`).
    - Invalid input -> `CON Invalid option. Select incident type:\n1. Vehicle Breakdown\n2. Medical / Security\n3. Gate / Route Delay`
 2. **Step 2 (`len(parts) == 1`):** Prompt for Severity (`1`, `2`, `3`).
    - Invalid input -> `CON Invalid severity.\n1. Critical (Immediate)\n2. High (Urgent)\n3. Medium (Standard)`
-3. **Step 3 (`len(parts) == 2`):** Prompt for Numbered National Park & Gate (`1`..`N`, minimum 3 real Kenyan National Parks: Amboseli, Tsavo East, Lake Nakuru, Nairobi).
+3. **Step 3 (`len(parts) == 2`):** Prompt for Numbered National Park & Gate (`1`..`N`: Amboseli, Tsavo East, Lake Nakuru, Nairobi).
    - Invalid input -> Re-display numbered park list with `CON Invalid park selection...`.
-4. **Submission (`len(parts) == 3`):**
-   - Validate all 3 selections (`type`, `severity`, `park_location`).
+4. **Step 4 (`len(parts) == 3`):** Prompt for Vehicle Plate Number (manual entry, e.g., `KDG 412A`, or `0` to skip/auto-resolve from caller number):
+   - `CON Enter vehicle plate (e.g. KDG 412A) or 0 if unknown:`
+5. **Submission (`len(parts) == 4`):**
+   - Validate selections (`type`, `severity`, `park_location`, `plate`).
    - Create (or deduplicate) the `Incident`, trigger central Nairobi Ops SMS, and return `END` with the human-readable `ticket_code` (`MSD-101`).
-   - If `len(parts) > 3`, reject cleanly with `END Invalid session input. Please redial.`
-
-*(Zero-typo rule: No free-text entry is required on USSD so stressed guides on basic handsets never fail due to spelling errors.)*
+   - If `len(parts) > 4`, reject cleanly with `END Invalid session input. Please redial.`
 
 ---
 
-## 4. Unregistered Caller Handling
+## 4. Unregistered Caller & Vehicle Plate Handling
 - Incoming `phoneNumber` is normalized to E.164 (`+254...`).
-- If `phoneNumber` matches an active `Guide` record:
-  - `guide` is linked, `vehicle` is linked (if assigned), `unit_label` is set to `vehicle.plate_number` (e.g., `"KDG 412A"`), and `is_unregistered_unit = False`.
-- If `phoneNumber` is **not** found in SQLite:
-  - The USSD report is **still accepted immediately** (zero friction in emergencies).
-  - `guide = None`, `vehicle = None`, `unit_label = "UNREGISTERED_UNIT"`, and `is_unregistered_unit = True`.
+- Manually entered `reported_plate` (if not `"0"`) is normalized uppercase (e.g., `"KDG 412A"`).
+- System checks `Guide` by `phoneNumber` and `Vehicle` by `reported_plate` (falling back to `guide.vehicle` if `0` was entered):
+  - If a registered `Vehicle` is matched, `vehicle` is linked, `unit_label = vehicle.plate_number`, and `is_unregistered_unit = False`.
+  - If no seeded `Vehicle` matches, the report is **still accepted immediately**: `unit_label = reported_plate` (or `"UNREGISTERED_UNIT"` if `0`/blank) and `is_unregistered_unit = True`.
   - `caller_phone` is preserved on the `Incident` and included in the SMS alert so Nairobi Ops can call back or verify the driver.
 
 ---
 
 ## 5. SMS Recipient Routing & Payload Rules
-- **Single Central Recipient:** Every newly created incident dispatches an SMS alert **only to the central Nairobi Operations Desk** (`ResponderContact` marked `is_primary=True, is_active=True`, falling back to `NAIROBI_OPS_PHONE` from `.env`).
-- **Triage Metadata in SMS:** Because routing happens centrally in Nairobi, the SMS **must** include:
-  - `ticket_code` (`MSD-105`)
-  - `severity` & `incident_type`
-  - `unit_label` (`KDG 412A` or `UNREGISTERED_UNIT`)
-  - `caller_phone`
-  - `park_location.short_code` / Park & Gate name + **GPS coordinates** (`lat, lon`)
-  - Timestamp (`HH:MM EAT`)
-- **Example SMS (<160 chars target):**
-  `MARASAFE [CRITICAL] MSD-105 | Medical/Security | Unit: KDG 412A (+254712345678) | Amboseli NP-Kimana Gate (-2.6527,37.2606) @ 13:05 EAT`
+- **Central Operations Alert (On Creation):** Every newly created incident dispatches an SMS alert **to the central Nairobi Operations Desk** (`ResponderContact` marked `is_primary=True, is_active=True`, falling back to `NAIROBI_OPS_PHONE` from `.env`).
+- **Guide Confirmation SMS (On `DISPATCHED`):** When an operator transitions a ticket to `DISPATCHED`, `notify_guide` defaults to `True`, sending an SMS back to `caller_phone` with the ticket code, ETA (`15`, `30`, or `45` mins), and dispatch note so the guide knows help is on the way.
+- **Triage Metadata in Nairobi Ops SMS:** Includes `ticket_code`, `severity`, `incident_type`, `unit_label`, `caller_phone`, Park & Gate name + **GPS coordinates** (`lat, lon`), and timestamp (`HH:MM EAT`).
 - **Fault Tolerance:** Failures or missing credentials log `SIMULATED` or `FAILED` in `SmsAlertLog` and never block `Incident` persistence or USSD `END` confirmation.
 
 ---
@@ -69,8 +61,8 @@ Africa's Talking passes cumulative `*`-delimited user inputs in `text` (e.g. `""
 ## 6. Ticket ID & Status Lifecycle Rules
 - **Sequential Human Ticket Codes:** Generated deterministically starting at `MSD-101` (`MSD-101`, `MSD-102`, ... based on max existing sequence or `100 + pk`).
 - **Allowed Status Transitions:**
-  - `OPEN` -> `DISPATCHED` (sets `dispatched_at = now()`)
-  - `OPEN` -> `RESOLVED` (sets `resolved_at = now()` — fast close for false alarms/minor delays)
+  - `OPEN` -> `DISPATCHED` (sets `dispatched_at = now()`, saves `dispatch_notes` and `eta_minutes` in `{15, 30, 45}`)
+  - `OPEN` -> `RESOLVED` (sets `resolved_at = now()`)
   - `DISPATCHED` -> `RESOLVED` (sets `resolved_at = now()`)
   - Disallowed: `RESOLVED` -> `OPEN` or `DISPATCHED` (returns `400 Bad Request`).
 

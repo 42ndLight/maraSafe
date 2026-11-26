@@ -1,8 +1,30 @@
 from django.conf import settings
 from django.db import connection
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .models import (
+    Guide,
+    Incident,
+    ParkLocation,
+    ResponderContact,
+    Vehicle,
+)
+from .serializers import (
+    GuideSerializer,
+    IncidentCreateSerializer,
+    IncidentSerializer,
+    IncidentStatusUpdateSerializer,
+    ParkLocationSerializer,
+    ResponderContactSerializer,
+    VehicleSerializer,
+)
+from .services import create_or_deduplicate_incident, transition_incident_status
 
 
 @api_view(["GET"])
@@ -25,5 +47,110 @@ def health_check(request):
             "ussd_code": settings.AT_USSD_CODE,
             "timestamp": timezone.now().isoformat(),
         },
-        status=200 if db_ok else 503,
+        status=status.HTTP_200_OK if db_ok else status.HTTP_503_SERVICE_UNAVAILABLE,
     )
+
+
+class IncidentListCreateView(APIView):
+    def get(self, request):
+        queryset = (
+            Incident.objects.select_related("guide", "vehicle", "park_location")
+            .prefetch_related("sms_logs")
+            .all()
+        )
+
+        status_filter = request.query_params.get("status", "").strip().upper()
+        severity_filter = request.query_params.get("severity", "").strip().upper()
+        type_filter = request.query_params.get("incident_type", "").strip().upper()
+        search_q = request.query_params.get("q", "").strip()
+
+        if status_filter:
+            queryset = queryset.filter(status=status_filter)
+        if severity_filter:
+            queryset = queryset.filter(severity=severity_filter)
+        if type_filter:
+            queryset = queryset.filter(incident_type=type_filter)
+        if search_q:
+            queryset = queryset.filter(
+                Q(ticket_code__icontains=search_q)
+                | Q(unit_label__icontains=search_q)
+                | Q(caller_phone__icontains=search_q)
+                | Q(location_summary__icontains=search_q)
+                | Q(guide__full_name__icontains=search_q)
+            )
+
+        all_incidents = Incident.objects.all()
+        summary = {
+            "total": all_incidents.count(),
+            "open": all_incidents.filter(status=Incident.Status.OPEN).count(),
+            "dispatched": all_incidents.filter(status=Incident.Status.DISPATCHED).count(),
+            "resolved": all_incidents.filter(status=Incident.Status.RESOLVED).count(),
+            "critical_active": all_incidents.filter(
+                severity=Incident.Severity.CRITICAL
+            )
+            .exclude(status=Incident.Status.RESOLVED)
+            .count(),
+        }
+
+        serializer = IncidentSerializer(queryset, many=True)
+        return Response({"summary": summary, "results": serializer.data})
+
+    def post(self, request):
+        serializer = IncidentCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        park_location = get_object_or_404(ParkLocation, id=data["park_location_id"], is_active=True)
+        incident, deduplicated = create_or_deduplicate_incident(
+            incident_type=data["incident_type"],
+            severity=data["severity"],
+            park_location=park_location,
+            caller_phone=data["caller_phone"],
+            reported_plate=data.get("reported_plate", ""),
+            source_channel=data.get("source_channel", Incident.SourceChannel.DASHBOARD),
+            dispatch_notes=data.get("dispatch_notes", ""),
+        )
+        payload = IncidentSerializer(incident).data
+        payload["deduplicated"] = deduplicated
+        return Response(
+            payload,
+            status=status.HTTP_200_OK if deduplicated else status.HTTP_201_CREATED,
+        )
+
+
+class IncidentStatusUpdateView(APIView):
+    def patch(self, request, pk: int):
+        incident = get_object_or_404(Incident, pk=pk)
+        serializer = IncidentStatusUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        try:
+            updated = transition_incident_status(
+                incident=incident,
+                new_status=data["status"],
+                dispatch_notes=data.get("dispatch_notes", ""),
+                eta_minutes=data.get("eta_minutes"),
+                notify_guide=data.get("notify_guide", True),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(IncidentSerializer(updated).data, status=status.HTTP_200_OK)
+
+
+class FleetOverviewView(APIView):
+    def get(self, request):
+        parks = ParkLocation.objects.filter(is_active=True)
+        vehicles = Vehicle.objects.select_related("home_park").filter(is_active=True)
+        guides = Guide.objects.select_related("vehicle").filter(is_active=True)
+        responders = ResponderContact.objects.filter(is_active=True)
+
+        return Response(
+            {
+                "parks": ParkLocationSerializer(parks, many=True).data,
+                "vehicles": VehicleSerializer(vehicles, many=True).data,
+                "guides": GuideSerializer(guides, many=True).data,
+                "responders": ResponderContactSerializer(responders, many=True).data,
+            }
+        )

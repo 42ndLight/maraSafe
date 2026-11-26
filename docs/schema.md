@@ -88,8 +88,9 @@ Core emergency & operational incident log.
 | `status` | `VARCHAR(20)` | `NOT NULL, INDEX, DEFAULT 'OPEN'` | `OPEN`, `DISPATCHED`, `RESOLVED` |
 | `source_channel` | `VARCHAR(20)` | `NOT NULL, DEFAULT 'USSD'` | `USSD`, `SIMULATOR`, `DASHBOARD` |
 | `caller_phone` | `VARCHAR(20)` | `NOT NULL, INDEX` | Raw E.164 phone from USSD or API |
+| `reported_plate` | `VARCHAR(20)` | `BLANK` | Manually entered vehicle plate (e.g., `"KDG 412A"`) |
 | `unit_label` | `VARCHAR(40)` | `NOT NULL` | Vehicle plate (e.g., `"KDG 412A"`) or `"UNREGISTERED_UNIT"` |
-| `is_unregistered_unit` | `BOOLEAN` | `DEFAULT FALSE` | `True` when caller phone is unseeded |
+| `is_unregistered_unit` | `BOOLEAN` | `DEFAULT FALSE` | `True` when caller phone & plate are unseeded |
 | `guide` | `FK -> Guide` | `NULL, SET_NULL` | Matched guide if registered |
 | `vehicle` | `FK -> Vehicle` | `NULL, SET_NULL` | Matched vehicle if registered |
 | `park_location` | `FK -> ParkLocation` | `NULL, PROTECT` | Selected Kenyan National Park & gate |
@@ -97,6 +98,7 @@ Core emergency & operational incident log.
 | `ussd_session_id` | `VARCHAR(100)` | `BLANK, INDEX` | AT `sessionId` for traceability |
 | `duplicate_hits` | `INTEGER` | `DEFAULT 0` | Incremented when repeat USSD submission hits dedup window |
 | `dispatch_notes` | `TEXT` | `BLANK` | Operator triage note |
+| `eta_minutes` | `INTEGER` | `NULL` | Operator-selected ETA (`15`, `30`, or `45` mins) on dispatch |
 | `created_at` | `DATETIME` | `AUTO_NOW_ADD, INDEX` | |
 | `dispatched_at` | `DATETIME` | `NULL` | Timestamp when moved to `DISPATCHED` |
 | `resolved_at` | `DATETIME` | `NULL` | Timestamp when moved to `RESOLVED` |
@@ -112,6 +114,7 @@ Audit log for every Africa's Talking SMS dispatch attempt and delivery receipt.
 | :--- | :--- | :--- | :--- |
 | `id` | `INTEGER` | `PK, AUTO` | |
 | `incident` | `FK -> Incident` | `CASCADE, NOT NULL` | Parent incident |
+| `recipient_type` | `VARCHAR(20)` | `NOT NULL, DEFAULT 'RESPONDER'` | `RESPONDER` (Nairobi Ops) or `GUIDE` (status update) |
 | `recipient_name` | `VARCHAR(100)` | `NOT NULL` | e.g., `"Nairobi Operations Desk"` or Guide name |
 | `recipient_phone` | `VARCHAR(20)` | `NOT NULL` | E.164 number |
 | `message_body` | `TEXT` | `NOT NULL` | Exact SMS text dispatched |
